@@ -1,0 +1,59 @@
+issueNumber: MDL-69989
+notes:
+  core_cache:
+    - message: >-
+        A new trait, `\core_cache\local\compression`, provides compression for
+        cache stores. It defines the `COMPRESSOR_NONE`, `COMPRESSOR_PHP_GZIP`
+        and `COMPRESSOR_PHP_ZSTD` constants, the `$compressor` property, and
+        the methods `config_get_compressor_options()`,
+        `add_compression_edit_form_elements()`, `is_compressor_available()`,
+        `compress()` and `uncompress()`. The `compress()` and `uncompress()`
+        methods only compress; serialising is left to the store. New strings
+        for the compressor setting (`compressor_none`, `compressor_php_gzip`,
+        `compressor_php_zstd`, `usecompressor` and `usecompressor_help`) have
+        been added to `core_cache`.
+      type: improved
+  cachestore_file:
+    - message: >-
+        The file cache store now has an optional compressor setting (none, gzip
+        or Zstandard), using the `\core_cache\local\compression` trait. Cache
+        files are named with an extension that matches the compressor:
+        `.cache`, `.cache.gz` or `.cache.zst`. Subclasses that build or parse
+        cache file names must use the new `file_extension()` method instead of
+        assuming `.cache`. The extensions are listed in the new
+        `FILE_EXTENSIONS` constant, and `glob_keys_pattern()` has a new
+        optional `$extension` parameter. `purge()` removes files with every
+        extension, so changing the compressor does not leave files behind.
+      type: improved
+    - message: >-
+        `prep_data_before_save()` now compresses the serialised data and
+        `prep_data_after_read()` uncompresses it before unserialising.
+        `estimate_stored_size()` is now overridden to return the compressed
+        size. A store whose compressor is unknown or unavailable (for example,
+        Zstandard when the `zstd` extension is not loaded) is no longer ready.
+      type: changed
+  cachestore_redis:
+    - message: >-
+        The Redis cache store now uses the `\core_cache\local\compression`
+        trait. The `COMPRESSOR_*` constants and `config_get_compressor_options()`
+        now come from the trait and have the same values, so existing
+        configurations are unaffected. Serialising and compressing are now done
+        by the new protected methods `prep_data_before_save()` and
+        `prep_data_after_read()`. A store whose compressor is unknown or
+        unavailable is no longer ready.
+      type: changed
+    - message: >-
+        The `compressor_none`, `compressor_php_gzip` and `compressor_php_zstd`
+        language strings have been deprecated. Use the strings of the same name
+        in `core_cache` instead.
+      type: deprecated
+  core:
+    - message: >-
+        The Redis session handler, `\core\session\redis`, now uses the
+        `\core_cache\local\compression` trait. Its `$compressor` property now
+        holds one of the trait's integer `COMPRESSOR_*` constants rather than a
+        `COMPRESSION_*` string. `$CFG->session_redis_compressor` still takes
+        `none`, `gzip` or `zstd`, and the `COMPRESSION_*` constants remain. If
+        the configured compressor is unavailable, `connect_to_redis()` now
+        throws a `sessionhandlerproblem` exception.
+      type: changed

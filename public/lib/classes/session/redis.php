@@ -17,6 +17,7 @@
 namespace core\session;
 
 use coding_exception;
+use core_cache\local\compression;
 use core\di;
 use core\clock;
 use RedisCluster;
@@ -32,6 +33,8 @@ use SessionHandlerInterface;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class redis extends handler implements SessionHandlerInterface {
+    use compression;
+
     /**
      * Compressor: none.
      */
@@ -78,8 +81,6 @@ class redis extends handler implements SessionHandlerInterface {
     protected $lockretry = 100;
     /** @var int $serializer The serializer to use */
     protected $serializer = \Redis::SERIALIZER_PHP;
-    /** @var int $compressor The compressor to use */
-    protected $compressor = self::COMPRESSION_NONE;
     /** @var string $lasthash hash of the session data content */
     protected $lasthash = null;
 
@@ -204,7 +205,17 @@ class redis extends handler implements SessionHandlerInterface {
         }
 
         if (isset($CFG->session_redis_compressor)) {
-            $this->compressor = $CFG->session_redis_compressor;
+            // Map the config values (strings) onto the compression trait's constants.
+            $compressors = [
+                self::COMPRESSION_NONE => self::COMPRESSOR_NONE,
+                self::COMPRESSION_GZIP => self::COMPRESSOR_PHP_GZIP,
+                self::COMPRESSION_ZSTD => self::COMPRESSOR_PHP_ZSTD,
+            ];
+            if (isset($compressors[$CFG->session_redis_compressor])) {
+                $this->compressor = $compressors[$CFG->session_redis_compressor];
+            } else {
+                debugging("Invalid session_redis_compressor: {$CFG->session_redis_compressor}");
+            }
         }
 
         if (isset($CFG->session_redis_connection_timeout)) {
@@ -245,6 +256,17 @@ class redis extends handler implements SessionHandlerInterface {
     protected function connect_to_redis(): bool {
         if (!extension_loaded('redis')) {
             throw new exception('sessionhandlerproblem', 'error', '', null, 'redis extension is not loaded');
+        }
+
+        // Fail early rather than with an undefined function error on the first read or write, e.g. zstd not loaded.
+        if (!$this->is_compressor_available()) {
+            throw new exception(
+                'sessionhandlerproblem',
+                'error',
+                '',
+                null,
+                'session_redis_compressor is set to an unavailable compressor',
+            );
         }
 
         if (empty($this->host)) {
@@ -503,53 +525,6 @@ class redis extends handler implements SessionHandlerInterface {
 
         $this->lasthash = sha1(base64_encode($sessiondata));
         return $sessiondata;
-    }
-
-    /**
-     * Compresses session data.
-     *
-     * @param mixed $value
-     * @return string
-     */
-    private function compress($value): string {
-        switch ($this->compressor) {
-            case self::COMPRESSION_NONE:
-                return $value;
-            case self::COMPRESSION_GZIP:
-                return gzencode($value);
-            case self::COMPRESSION_ZSTD:
-                return zstd_compress($value);
-            default:
-                debugging("Invalid compressor: {$this->compressor}");
-                return $value;
-        }
-    }
-
-    /**
-     * Uncompresses session data.
-     *
-     * @param string $value
-     * @return mixed
-     */
-    private function uncompress($value) {
-        if ($value === false) {
-            return false;
-        }
-
-        switch ($this->compressor) {
-            case self::COMPRESSION_NONE:
-                break;
-            case self::COMPRESSION_GZIP:
-                $value = gzdecode($value);
-                break;
-            case self::COMPRESSION_ZSTD:
-                $value = zstd_uncompress($value);
-                break;
-            default:
-                debugging("Invalid compressor: {$this->compressor}");
-        }
-
-        return $value;
     }
 
     /**

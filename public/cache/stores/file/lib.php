@@ -17,6 +17,7 @@
 use core_cache\configurable_cache_interface;
 use core_cache\definition;
 use core_cache\key_aware_cache_interface;
+use core_cache\local\compression;
 use core_cache\lockable_cache_interface;
 use core_cache\searchable_cache_interface;
 use core_cache\store;
@@ -39,6 +40,19 @@ class cachestore_file extends store implements
     searchable_cache_interface,
     lockable_cache_interface
 {
+    use compression;
+
+    /**
+     * Cache file extensions for each compressor.
+     *
+     * All are listed so that purging removes files written while a different compressor was configured.
+     */
+    protected const array FILE_EXTENSIONS = [
+        self::COMPRESSOR_NONE => '.cache',
+        self::COMPRESSOR_PHP_GZIP => '.cache.gz',
+        self::COMPRESSOR_PHP_ZSTD => '.cache.zst',
+    ];
+
     /**
      * Value to represent use of the PHP serializer.
      */
@@ -271,6 +285,18 @@ class cachestore_file extends store implements
         if (array_key_exists('serializer', $configuration)) {
             $this->serializer = (string)$configuration['serializer'];
         }
+
+        // Set the compression method.
+        if (array_key_exists('compressor', $configuration)) {
+            $this->compressor = (int)$configuration['compressor'];
+        }
+        if ($this->isready && !$this->is_compressor_available()) {
+            $this->isready = false;
+            debugging(
+                "The compressor ({$this->compressor}) for file cache store `{$name}` is invalid or unavailable.",
+                DEBUG_DEVELOPER,
+            );
+        }
     }
 
     /**
@@ -402,16 +428,27 @@ class cachestore_file extends store implements
     }
 
     /**
+     * Gets the extension of cache files, which reflects the compressor in use.
+     *
+     * @return string
+     */
+    protected function file_extension(): string {
+        return self::FILE_EXTENSIONS[$this->compressor] ?? self::FILE_EXTENSIONS[self::COMPRESSOR_NONE];
+    }
+
+    /**
      * Gets a pattern suitable for use with glob to find all keys in the cache.
      *
      * @param string $prefix A prefix to use.
+     * @param string|null $extension The file extension to match, defaults to that of the compressor in use.
      * @return string The pattern.
      */
-    protected function glob_keys_pattern($prefix = '') {
+    protected function glob_keys_pattern($prefix = '', ?string $extension = null) {
+        $extension ??= $this->file_extension();
         if ($this->singledirectory) {
-            return $this->path . '/'.$prefix.'*.cache';
+            return $this->path . '/' . $prefix . '*' . $extension;
         } else {
-            return $this->path . '/*/'.$prefix.'*.cache';
+            return $this->path . '/*/' . $prefix . '*' . $extension;
         }
     }
 
@@ -425,7 +462,7 @@ class cachestore_file extends store implements
     protected function file_path_for_key($key, $create = false) {
         if ($this->singledirectory) {
             // Its a single directory, easy, just the store instances path + the file name.
-            return $this->path . '/' . $key . '.cache';
+            return $this->path . '/' . $key . $this->file_extension();
         } else {
             // We are using a single subdirectory to achieve 1 level.
            // We suffix the subdir so it does not clash with any windows
@@ -436,7 +473,7 @@ class cachestore_file extends store implements
                 // Create the directory. This function does it recursivily!
                 make_writable_directory($dir, false);
             }
-            return $dir . '/' . $key . '.cache';
+            return $dir . '/' . $key . $this->file_extension();
         }
     }
 
@@ -448,7 +485,7 @@ class cachestore_file extends store implements
      */
     public function get($key) {
         $this->lastiobytes = 0;
-        $filename = $key.'.cache';
+        $filename = $key . $this->file_extension();
         $file = $this->file_path_for_key($key);
         $ttl = $this->definition->get_ttl();
         $maxtime = 0;
@@ -536,7 +573,7 @@ class cachestore_file extends store implements
      * @return bool Returns true if the operation was a success, false otherwise.
      */
     public function delete($key) {
-        $filename = $key.'.cache';
+        $filename = $key . $this->file_extension();
         $file = $this->file_path_for_key($key);
         if (file_exists($file) && @unlink($file)) {
             unset($this->keys[$filename]);
@@ -571,7 +608,7 @@ class cachestore_file extends store implements
      */
     public function set($key, $data) {
         $this->ensure_path_exists();
-        $filename = $key.'.cache';
+        $filename = $key . $this->file_extension();
         $file = $this->file_path_for_key($key, true);
         $serialized = $this->prep_data_before_save($data);
         $this->lastiobytes = strlen($serialized);
@@ -595,20 +632,45 @@ class cachestore_file extends store implements
      * @return string
      */
     protected function prep_data_before_save($data) {
-        return $this->serialize($data);
+        return $this->compress($this->serialize($data));
     }
 
     /**
-     * Prepares the data it has been read from the cache. Undoing what was done in prep_data_before_save.
+     * Estimates the stored size, taking into account the serializer and compressor in use.
+     *
+     * Note: the cache usage report uses {@see cache_size_details()}, which measures actual file sizes;
+     * this is for any other callers of the store API.
+     *
+     * @param mixed $key Key
+     * @param mixed $value Value
+     * @return int Size in bytes
+     */
+    public function estimate_stored_size($key, $value): int {
+        if ($this->compressor == self::COMPRESSOR_NONE) {
+            return parent::estimate_stored_size($key, $value);
+        }
+        return strlen(serialize($key)) + strlen($this->prep_data_before_save($value));
+    }
+
+    /**
+     * Prepares data that has been read from the cache, undoing what was done in prep_data_before_save().
      *
      * @param string $data
      * @param string $path
      * @return mixed
      */
     protected function prep_data_after_read($data, $path) {
-        $result = @$this->unserialize($data);
-        if ($result === false && $data != @$this->serialize(false)) {
-            debugging('Failed to unserialise data from cache file: ' . $path . '. Data: ' . $data, DEBUG_DEVELOPER);
+        $uncompressed = @$this->uncompress($data);
+        if ($uncompressed === false) {
+            debugging(
+                'Failed to uncompress data from cache file: ' . $path . '. Data length: ' . strlen($data),
+                DEBUG_DEVELOPER,
+            );
+            return false;
+        }
+        $result = @$this->unserialize($uncompressed);
+        if ($result === false && $uncompressed != @$this->serialize(false)) {
+            debugging('Failed to unserialise data from cache file: ' . $path . '. Data: ' . $uncompressed, DEBUG_DEVELOPER);
             return false;
         }
         return $result;
@@ -642,7 +704,7 @@ class cachestore_file extends store implements
      * @return bool
      */
     public function has($key) {
-        $filename = $key.'.cache';
+        $filename = $key . $this->file_extension();
         $maxtime = cache::now() - $this->definition->get_ttl();
         if ($this->prescan) {
             return array_key_exists($filename, $this->keys) && $this->keys[$filename] >= $maxtime;
@@ -711,10 +773,14 @@ class cachestore_file extends store implements
                 $filepath .= '/' . $newcacherev;
                 make_writable_directory($filepath, false);
             } else {
-                $files = glob($this->glob_keys_pattern(), GLOB_MARK | GLOB_NOSORT);
-                if (is_array($files)) {
-                    foreach ($files as $filename) {
-                        @unlink($filename);
+                // Remove files for every compressor, not just the current one. Otherwise files written before
+                // the compressor setting was changed would never be removed.
+                foreach (self::FILE_EXTENSIONS as $extension) {
+                    $files = glob($this->glob_keys_pattern('', $extension), GLOB_MARK | GLOB_NOSORT);
+                    if (is_array($files)) {
+                        foreach ($files as $filename) {
+                            @unlink($filename);
+                        }
                     }
                 }
                 $this->keys = [];
@@ -769,6 +835,9 @@ class cachestore_file extends store implements
         if (isset($data->serializer)) {
             $config['serializer'] = $data->serializer;
         }
+        if (isset($data->compressor)) {
+            $config['compressor'] = $data->compressor;
+        }
 
         return $config;
     }
@@ -801,6 +870,9 @@ class cachestore_file extends store implements
         }
         if (isset($config['serializer'])) {
             $data['serializer'] = (string)$config['serializer'];
+        }
+        if (isset($config['compressor'])) {
+            $data['compressor'] = (int) $config['compressor'];
         }
         $editform->set_data($data);
     }
@@ -947,7 +1019,7 @@ class cachestore_file extends store implements
             return $return;
         }
         foreach ($files as $file) {
-            $return[] = substr(basename($file), 0, -6);
+            $return[] = substr(basename($file), 0, -strlen($this->file_extension()));
         }
         return $return;
     }
@@ -966,8 +1038,8 @@ class cachestore_file extends store implements
             return $return;
         }
         foreach ($files as $file) {
-            // Trim off ".cache" from the end.
-            $return[] = substr(basename($file), 0, -6);
+            // Trim off the file extension from the end.
+            $return[] = substr(basename($file), 0, -strlen($this->file_extension()));
         }
         return $return;
     }

@@ -29,9 +29,6 @@ $string['ca_file_help'] = 'Location of Certificate Authority file on local files
 $string['clustermode'] = 'Cluster mode';
 $string['clustermode_help'] = 'Enabling cluster mode will run the Redis Cluster function, allowing your server to serve multiple servers to handle concurrent requests simultaneously.';
 $string['clustermodeunavailable'] = 'Redis Cluster is currently unavailable. Please ensure that the PHP Redis extension supports Redis Cluster functionality.';
-$string['compressor_none'] = 'No compression.';
-$string['compressor_php_gzip'] = 'Use gzip compression.';
-$string['compressor_php_zstd'] = 'Use Zstandard compression.';
 $string['connectiontimeout'] = 'Connection timeout';
 $string['connectiontimeout_help'] = 'This sets the timeout when attempting to connect to the Redis server.';
 $string['encrypt_connection'] = 'Use Transport Layer Security (TLS) encryption';
@@ -101,3 +98,8 @@ $string['useserializer'] = 'Use serializer';
 $string['useserializer_help'] = 'Specifies the serializer to use for serializing.
 The valid serializers are Redis::SERIALIZER_PHP or Redis::SERIALIZER_IGBINARY.
 The latter is supported only when phpredis is configured with --enable-redis-igbinary option and the igbinary extension is loaded.';
+
+// Deprecated since Moodle 6.0.
+$string['compressor_none'] = 'No compression.';
+$string['compressor_php_gzip'] = 'Use gzip compression.';
+$string['compressor_php_zstd'] = 'Use Zstandard compression.';

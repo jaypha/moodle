@@ -1,0 +1,3 @@
+compressor_none,cachestore_redis
+compressor_php_gzip,cachestore_redis
+compressor_php_zstd,cachestore_redis
